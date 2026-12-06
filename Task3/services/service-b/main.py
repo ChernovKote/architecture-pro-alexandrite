@@ -1,0 +1,30 @@
+from fastapi import FastAPI
+from opentelemetry import trace
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+
+provider = TracerProvider(
+    resource=Resource.create({"service.name": "service-b"})
+)
+
+provider.add_span_processor(
+    BatchSpanProcessor(OTLPSpanExporter())
+)
+
+trace.set_tracer_provider(provider)
+
+tracer = trace.get_tracer(__name__)
+
+app = FastAPI()
+
+FastAPIInstrumentor.instrument_app(app)
+
+
+@app.get("/")
+async def calculate():
+    with tracer.start_as_current_span("cost_calculation"):
+        return {"price": 1500}

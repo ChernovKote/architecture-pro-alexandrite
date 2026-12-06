@@ -1,0 +1,60 @@
+@startuml
+title MES — кеширование списка заказов (Cache-Aside)
+
+actor "Оператор" as Operator
+participant "MES UI" as UI
+participant "MES API" as API
+database "Redis" as Redis
+database "MES DB\n(PostgreSQL)" as DB
+
+== Чтение списка заказов ==
+Operator -> UI: Открыть / обновить список
+UI -> API: GET /orders (фильтры, пагинация, сортировка)
+API -> API: Проверить права доступа
+API -> Redis: GET mes:orders:version
+Redis --> API: Текущая версия
+opt Ключ версии отсутствует
+    API -> Redis: SET mes:orders:version UUID NX
+    API -> Redis: GET mes:orders:version
+    Redis --> API: Текущая версия
+end
+API -> API: Сформировать ключ списка\n(версия, область доступа, параметры запроса)
+API -> Redis: GET key
+alt Cache hit
+    Redis --> API: Список из кеша
+else Cache miss
+    Redis --> API: Ключ отсутствует
+    API -> DB: SELECT orders (фильтры, пагинация, сортировка)
+    DB --> API: Актуальный список
+    API -> Redis: SET key value EX 10
+end
+API --> UI: 200 OK + список заказов
+UI --> Operator: Отобразить заказы
+
+== Изменение статуса заказа ==
+Operator -> UI: Взять заказ / изменить статус
+UI -> API: PATCH /orders/{id}/status
+API -> DB: UPDATE с проверкой текущего статуса\nи доступности заказа для назначения
+alt Изменение успешно
+    API -> DB: COMMIT
+    DB --> API: OK
+    API -> Redis: SET mes:orders:version новый UUID
+    Redis --> API: OK
+    API --> UI: 200 OK
+    UI --> Operator: Обновить список
+    note over API, Redis
+        Следующее чтение использует новую версию.
+        Старые ключи удаляются по TTL (10 секунд).
+    end note
+else Конфликт назначения
+    API -> DB: ROLLBACK
+    API --> UI: 409 Conflict
+    UI --> Operator: Обновить список
+end
+
+note over API, DB
+    При недоступности Redis чтение выполняется из БД.
+    При ошибке инвалидации: логирование, алерт и повторная попытка.
+    Успешный COMMIT не отменяется.
+end note
+@enduml
